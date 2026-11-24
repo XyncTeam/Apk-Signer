@@ -123,8 +123,8 @@ Kalau lu pake mode **V4**, file `.idsig` hasil signing **wajib ada di satu folde
 
 ## 📱 Kontak & Lapor Bug
 
-Nemu bug aneh, error, atau mau request fitur baru? Langsung colek aja:
-- **Telegram:** [@SkTeamProject29](https://t.me/SkTeamProject29)
+Nemu bug aneh, error, atau mau request fitur baru? Langsung hubungi owner:
+- **Telegram:** [@XyncTeamOfcl](https://t.me/XyncTeamOfcl)
 
 ---
 
