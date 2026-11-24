@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+BACKUP_APKSIGNER_NAME="apksignerr"
+
 if [[ -t 1 ]]; then
     RED=$'\033[0;31m'
     GREEN=$'\033[0;32m'
@@ -10,6 +12,19 @@ if [[ -t 1 ]]; then
 else
     RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; NC=''
 fi
+
+resolve_path() {
+    realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null || echo "$1"
+}
+
+is_custom_wrapper() {
+    local f="$1"
+    local resolved
+    resolved="$(resolve_path "$f")"
+    [[ -f "$resolved" ]] || return 1
+    LC_ALL=C grep -Eq 'create_keystore_menu|CUSTOM_APKSIGNER_BIN|ask_sign_versions|APK SIGNER v' "$resolved" 2>/dev/null && return 0
+    return 1
+}
 
 detect_os() {
     if [[ -d "/data/data/com.termux" ]]; then
@@ -95,11 +110,9 @@ create_bin_dir() {
     if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
         echo -e "${YELLOW}📌 Adding $BIN_DIR to PATH in $PROFILE_FILE${NC}"
         echo "" >> "$PROFILE_FILE"
-        echo "# ApkSigner PATH" >> "$PROFILE_FILE"
         echo "export PATH=\"\$PATH:$BIN_DIR\"" >> "$PROFILE_FILE"
         if [[ "$PROFILE_FILE" != "$HOME/.zshrc" ]] && [[ -f "$HOME/.zshrc" ]]; then
             echo "" >> "$HOME/.zshrc"
-            echo "# ApkSigner PATH" >> "$HOME/.zshrc"
             echo "export PATH=\"\$PATH:$BIN_DIR\"" >> "$HOME/.zshrc"
         fi
     fi
@@ -111,10 +124,28 @@ install_script() {
     local target_path="$BIN_DIR/$target_name"
 
     if [[ -f "$target_path" ]] || [[ -L "$target_path" ]]; then
-        echo -e "${YELLOW}⚠️  $target_path already exists.${NC}"
-        read -p "Overwrite? [y/N]: " overwrite
-        [[ ! "$overwrite" =~ ^[Yy]$ ]] && { echo -e "${YELLOW}⏩ Skipping installation.${NC}"; return 0; }
-        rm -f "$target_path"
+        if [[ "$target_name" == "apksigner" ]] && ! is_custom_wrapper "$target_path"; then
+            local backup_path="$BIN_DIR/$BACKUP_APKSIGNER_NAME"
+            if [[ ! -f "$backup_path" ]]; then
+                echo -e "${YELLOW}🔄 Binary asli terdeteksi di $target_path!${NC}"
+                echo -e "${CYAN}   → Memindahkan binary asli ke: $backup_path${NC}"
+                mv "$target_path" "$backup_path" || {
+                    echo -e "${RED}❌ Gagal backup binary asli! Cek permission.${NC}"
+                    return 1
+                }
+                chmod +x "$backup_path" 2>/dev/null
+            else
+                echo -e "${YELLOW}⚠️  $target_path sudah ada (backup $backup_path aman).${NC}"
+                read -rp "Overwrite $target_path? [y/N]: " overwrite
+                [[ ! "$overwrite" =~ ^[Yy]$ ]] && { echo -e "${YELLOW}⏩ Skipping installation.${NC}"; return 0; }
+                rm -f "$target_path"
+            fi
+        else
+            echo -e "${YELLOW}⚠️  $target_path already exists.${NC}"
+            read -rp "Overwrite? [y/N]: " overwrite
+            [[ ! "$overwrite" =~ ^[Yy]$ ]] && { echo -e "${YELLOW}⏩ Skipping installation.${NC}"; return 0; }
+            rm -f "$target_path"
+        fi
     fi
 
     echo -e "${YELLOW}📦 Installing $target_name to $BIN_DIR...${NC}"
@@ -148,22 +179,18 @@ ${YELLOW}USAGE:${NC}
 ${YELLOW}OPTIONS:${NC}
     --help, -h      Show this help
     --path DIR      Specify custom bin directory
-    --name NAME     Set custom command name (default: apksigner-tool)
+    --name NAME     Set custom command name (default: apksigner)
     --source PATH   Path to sign.sh (auto-detect if not set)
 
 ${YELLOW}EXAMPLES:${NC}
-    ./setup-terminal.sh                      # Auto-detect & install
-    ./setup-terminal.sh --name sign          # Install as 'sign'
-    ./setup-terminal.sh /path/to/sign.sh     # Specify script path
-    ./setup-terminal.sh --path ~/bin         # Custom bin directory
+    ./setup-terminal.sh
+    ./setup-terminal.sh --name sign
+    ./setup-terminal.sh /path/to/sign.sh
+    ./setup-terminal.sh --path ~/bin
 
 ${YELLOW}AFTER INSTALL:${NC}
-    Run this to make command available:
     source $PROFILE_FILE
-
-    Then use:
-    apksigner-tool
-    # or custom name if you specified one
+    apksigner
 
 ${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}
 EOF

@@ -1,33 +1,42 @@
-# Apk Signer V2.4 (Beta)
+# Apk Signer V2.4.1
 <p align="center">
   <img src="https://img.shields.io/badge/Shell-Bash-4EAA25?style=for-the-badge&logo=gnubash&logoColor=white" alt="Bash"/>
   <img src="https://img.shields.io/badge/Termux-Android-000000?style=for-the-badge&logo=android&logoColor=3DDC84" alt="Termux"/>
   <img src="https://img.shields.io/badge/Linux-Compatible-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Linux"/>
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"/>
-  <img src="https://img.shields.io/badge/version-2.4--beta-f59e0b?style=for-the-badge" alt="Version 2.4 Beta"/>
+  <img src="https://img.shields.io/badge/version-2.4.1-22c55e?style=for-the-badge" alt="Version 2.4.1"/>
 </p>
 
-Script Bash interaktif untuk signing APK Android. Support semua versi signature (V1–V4), buat keystore baru, key rotation (V3.1), dan verifikasi APK. Jalan di **Termux** (Android) maupun **Linux**.
+Tools Bash interaktif buat lu yang males ngetik command `apksigner` atau `keytool` panjang-panjang pas lagi ngoprek APK. Udah support full skema signature **V1 sampai V4**, bikin keystore custom (JKS/PKCS12/BKS), **key rotation (V3.1)**, sampai verifikasi APK otomatis. Gas jalan mulus di **Termux** (Android) maupun **Linux**!
 
 ---
 
-## ✨ Fitur
+## ✨ Fitur Unggulan
 
-| Menu | Fungsi |
+| Menu / Fitur | Penjelasan Singkat |
 |------|--------|
-| [1] Buat Keystore | RSA / EC / DSA, pilih ukuran & algoritma |
-| [2] Sign APK | V1 / V2 / V3 / V4 (kombinasi bebas, custom pilih per version) |
-| [3] Sign V3.1 | Key rotation dengan 2 keystore (custom signature version) |
-| [4] Verifikasi APK | Auto-deteksi V4 (.idsig) |
-| [5] Sign V4 | Butuh V2 atau V3 aktif |
-| [6] V3.1 + V4 | Kombinasi rotasi + V4 sekaligus |
-| ⏳ Loading Spinner | Indikator proses berjalan di semua operasi sign/rotate/keystore, plus warning highlight otomatis |
-| 🧹 Auto Strip Signature | Deteksi & hapus META-INF lama otomatis sebelum signing (dengan konfirmasi) |
-| 🔒 DN Escape | Support spasi, koma, dan tanda kurung di Distinguished Name (fix error `Incorrect AVA format`) |
+| **[1] Buat Keystore** | Bikin `.jks` / `.p12` / `.bks` pake RSA, EC (pilih curve), atau DSA — tinggal isi, gak ribet |
+| **[2] Sign APK** | Bebas racik kombinasi V1 / V2 / V3 / V4 sesuka lu |
+| **[3] Sign V3.1** | Key rotation pake 2 keystore (cocok buat ganti key tanpa uninstall app lama) |
+| **[4] Verifikasi APK** | Cek keaslian signature V1–V3.1 + auto-deteksi file `.idsig` (V4) |
+| **[5] Sign V4** | Khusus signing V4 (incremental install Android 11+) lengkap sama kombonya |
+| **[6] V3.1 + V4** | Paket komplit rotasi keystore + generate `.idsig` V4 sekali jalan |
+| **⚡ Dual Mode (Menu + CLI)** | Ketik `apksigner` doang masuk menu interaktif; ketik `apksigner verify app.apk` langsung diterusin ke binary asli! |
+| **🧹 Auto Strip Signature** | Deteksi & babat `META-INF` lama sebelum sign biar gak bentrok pas dicek di MT Manager dkk |
+| **🔒 DN Escape & Clean Path** | Aman pake spasi, koma, tanda kurung di DN, plus tahan copy-paste path berkutip (`"..."`) |
+| **⏳ Smart Spinner** | Loading rapi, otomatis nge-highlight merah `Warning:` / `WARNING:`, & bersih otomatis kalau di-`Ctrl+C` |
 
 ---
 
 ## 🔧 Changelog
+
+### v2.4.1
+- **Fix** Benerin bug *stuck loading* `[-]` (infinite self-call) waktu script dipasang langsung pake nama `apksigner` — sekarang ada deteksi `is_custom_wrapper` biar gak manggil dirinya sendiri di background
+- **New** Tambah variabel `CUSTOM_APKSIGNER_BIN` di paling atas `sign.sh` — default tetep ngecek `apksigner` asli dulu, kalau gak ada (atau ketimpa wrapper) otomatis fallback ke `apksignerr` / nama custom lu
+- **New** Dual Mode (CLI Passthrough) — kalau dipanggil pake argumen (contoh: `apksigner verify app.apk`), otomatis dilempar ke binary `apksigner` asli tanpa buka menu
+- **Fix** `setup-terminal.sh` sekarang pinter: kalau lu install sebagai `apksigner`, binary `apksigner` bawaan Termux/Linux gak bakal kehapus, tapi otomatis di-backup dulu jadi `apksignerr`
+- **Fix** Deteksi V1 di menu `[4]` sekarang ngecek file signature asli `META-INF/*.(SF|RSA|DSA|EC)` (sebelumnya cuma cek `MANIFEST.MF` yang kadang tetep nongol walau V1 mati)
+- **Improve** Highlight merah sekarang nangkep `WARNING:` huruf gede dari `apksigner`, auto-strip tanda kutip pas input path APK/keystore, plus auto-cleanup proses & temp file kalau di-`Ctrl+C`
 
 ### v2.4 (Beta)
 - **New** Auto-strip signature lama — sebelum signing, script deteksi META-INF di APK, kasih pilihan hapus atau skip (mencegah konflik V2 verify di MT Manager dkk)
@@ -63,51 +72,62 @@ Script Bash interaktif untuk signing APK Android. Support semua versi signature 
 
 ---
 
-## 📋 Requirements
+## 📋 Bahan yang Dibutuhin
 
 - `java` / `keytool` (OpenJDK 17+)
 - `apksigner` (Android Build Tools)
 
-> Script otomatis install dependencies kalau belum ada.
+> Santai, kalau di device lu belum ke-install, script-nya bakal otomatis nginstallin pas pertama kali jalan!
 
 ---
 
-# 🚀 Cara Pakai
+## 🚀 Cara Pakai
 
+### 1. Jalanin Langsung
 ```bash
-chmod +x sign.sh
+git clone https://github.com/XyncTeam/Apk-Signer.git
+cd Apk-Signer
+chmod +x sign.sh setup-terminal.sh
 ./sign.sh
 ```
 
-📱 Termux (Android)
-
+### 2. Pasang Jadi Command Global (Bisa Dipanggil dari Folder Mana Aja)
+Biar gak capek bolak-balik masuk folder repo tiap mau sign APK, tinggal gas:
 ```bash
-pkg install openjdk-17
-./sign.sh
+./setup-terminal.sh
+```
+> Tenang aja, kalau di Termux/Linux lu udah ada `apksigner` bawaan, `setup-terminal.sh` bakal otomatis nge-backup binary aslinya jadi `apksignerr` dulu biar gak ketimpa!
+>
+> Habis kepasang:
+> - Ketik `apksigner` → langsung nongol **Menu Interaktif V2.4.1**
+> - Ketik `apksigner verify nama.apk` → jalan normal kayak `apksigner` CLI asli
+
+### 📱 Manual Install Dependency (Kalau Mau Install Duluan)
+**Termux (Android):**
+```bash
+pkg install openjdk-17 apksigner -y
 ```
 
-💻 Linux (Debian/Ubuntu)
-
+**Linux (Debian/Ubuntu/Kali):**
 ```bash
 sudo apt install default-jdk apksigner -y
-./sign.sh
 ```
 
 ---
 
-📱 Update & Kontak
+## ⚠️ Catatan Penting Buat V4
 
-Kalau ada kendala, mau lapor bug, langsung aja hubungi di bawah ini:
-- **Telegram Personal:** [@SkTeamProject29](https://t.me/SkTeamProject29)  
-
----
-
-⚠️ Catatan V4
-
-File .idsig harus ada di folder yang sama dengan APK waktu install.
+Kalau lu pake mode **V4**, file `.idsig` hasil signing **wajib ada di satu folder yang sama** bareng file `.apk`-nya pas mau di-install atau diverifikasi V4.
 
 ---
 
-📄 License
+## 📱 Kontak & Lapor Bug
 
-MIT License — bebas dipakai, dimodif, dan didistribusiin asal tetap kasih kredit.
+Nemu bug aneh, error, atau mau request fitur baru? Langsung colek aja:
+- **Telegram:** [@SkTeamProject29](https://t.me/SkTeamProject29)
+
+---
+
+## 📄 License
+
+**MIT License** — bebas lu pakai, oprek, modif, atau sebarin ulang yang penting tetep cantumin kredit aslinya.

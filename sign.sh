@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+CUSTOM_APKSIGNER_BIN="apksignerr"
+
 if [[ -t 1 ]]; then
     RED='\033[0;31m'
     GREEN='\033[0;32m'
@@ -10,37 +12,69 @@ else
     RED=''; GREEN=''; YELLOW=''; BLUE=''; NC=''
 fi
 
+resolve_path() {
+    realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null || echo "$1"
+}
+
+SELF_PATH="$(resolve_path "${BASH_SOURCE[0]:-$0}")"
+
+is_custom_wrapper() {
+    local f="$1"
+    local resolved
+    resolved="$(resolve_path "$f")"
+    [[ "$resolved" == "$SELF_PATH" ]] && return 0
+    LC_ALL=C grep -Eq 'create_keystore_menu|CUSTOM_APKSIGNER_BIN|ask_sign_versions|APK SIGNER v' "$resolved" 2>/dev/null && return 0
+    return 1
+}
+
+clean_path() {
+    local p="$1"
+    p="${p#"${p%%[![:space:]]*}"}"
+    p="${p%"${p##*[![:space:]]}"}"
+    if [[ "$p" == \"*\" && "$p" == *\" ]]; then
+        p="${p#\"}"
+        p="${p%\"}"
+    elif [[ "$p" == \'*\' && "$p" == *\' ]]; then
+        p="${p#\'}"
+        p="${p%\'}"
+    fi
+    printf '%s' "$p"
+}
+
 spinner() {
     local pid=$1
     local delay=0.1
     local spinstr='|/-\'
-    while ps -p $pid > /dev/null 2>&1; do
+    while kill -0 "$pid" 2>/dev/null; do
         local temp=${spinstr#?}
         printf " [%c]  " "$spinstr"
-        local spinstr=$temp${spinstr%"$temp"}
+        spinstr=$temp${spinstr%"$temp"}
         sleep $delay
         printf "\b\b\b\b\b\b"
     done
-    printf "     \b\b\b\b\b"
+    printf "      \b\b\b\b\b\b"
 }
 
 run_with_spinner() {
     local msg="$1"
     shift
-    local tmpfile=$(mktemp)
+    local tmpfile
+    tmpfile=$(mktemp)
     echo -ne "${YELLOW}$msg${NC} "
-    "$@" > "$tmpfile" 2>&1 &
+    "$@" > "$tmpfile" 2>&1 </dev/null &
     local pid=$!
-    spinner $pid
-    wait $pid
+    trap 'kill "$pid" 2>/dev/null; rm -f "$tmpfile"; echo ""; exit 130' INT TERM
+    spinner "$pid"
+    wait "$pid"
     local exit_code=$?
+    trap - INT TERM
     if [ -s "$tmpfile" ]; then
         echo ""
-        while IFS= read -r line; do
-            if [[ "$line" =~ ^Warning: ]]; then
-                echo -e "${RED}$line${NC}"
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" =~ ^(Warning|WARNING): ]]; then
+                printf '%b%s%b\n' "$RED" "$line" "$NC"
             else
-                echo "$line"
+                printf '%s\n' "$line"
             fi
         done < "$tmpfile"
     fi
@@ -54,23 +88,58 @@ run_with_spinner() {
 }
 
 detect_environment() {
+    local quiet="${1:-false}"
     if [[ -d "/data/data/com.termux" ]]; then
         ENV="TERMUX"
         PREFIX_BIN="/data/data/com.termux/files/usr/bin"
-        echo -e "${BLUE}📱 Environment: TERMUX detected${NC}"
+        [[ "$quiet" != "true" ]] && echo -e "${BLUE}📱 Environment: TERMUX detected${NC}"
     else
         ENV="LINUX"
         PREFIX_BIN="/usr/bin"
-        echo -e "${BLUE}💻 Environment: LINUX detected${NC}"
+        [[ "$quiet" != "true" ]] && echo -e "${BLUE}💻 Environment: LINUX detected${NC}"
     fi
 }
+
+get_apksigner_path() {
+    local cand
+
+    for cand in $(type -ap apksigner 2>/dev/null) "$PREFIX_BIN/apksigner"; do
+        [[ -n "$cand" && -x "$cand" ]] || continue
+        if ! is_custom_wrapper "$cand"; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+
+    if [[ -n "$CUSTOM_APKSIGNER_BIN" ]]; then
+        for cand in $(type -ap "$CUSTOM_APKSIGNER_BIN" 2>/dev/null) "$PREFIX_BIN/$CUSTOM_APKSIGNER_BIN" "$CUSTOM_APKSIGNER_BIN"; do
+            [[ -n "$cand" && -x "$cand" ]] || continue
+            if ! is_custom_wrapper "$cand"; then
+                printf '%s\n' "$cand"
+                return 0
+            fi
+        done
+    fi
+
+    return 1
+}
+
+if [ $# -gt 0 ]; then
+    detect_environment "true"
+    if APKSIGNER_CMD=$(get_apksigner_path); then
+        exec "$APKSIGNER_CMD" "$@"
+    else
+        echo -e "${RED}❌ apksigner not found!${NC}" >&2
+        exit 1
+    fi
+fi
 
 apksigner_sign_secure() {
     local ks_env_val="$1"
     local key_env_val="$2"
     shift 2
     APKSIGNER_KS_PASS="$ks_env_val" APKSIGNER_KEY_PASS="$key_env_val" \
-        $APKSIGNER_CMD "$@"
+        "$APKSIGNER_CMD" "$@"
 }
 
 apksigner_rotate_secure() {
@@ -78,7 +147,7 @@ apksigner_rotate_secure() {
     local new_pass="$2"
     shift 2
     APKSIGNER_OLD_PASS="$old_pass" APKSIGNER_NEW_PASS="$new_pass" \
-        $APKSIGNER_CMD rotate \
+        "$APKSIGNER_CMD" rotate \
         --old-signer --ks-pass env:APKSIGNER_OLD_PASS \
         --new-signer --ks-pass env:APKSIGNER_NEW_PASS \
         "$@"
@@ -87,7 +156,7 @@ apksigner_rotate_secure() {
 setup_dependencies() {
     detect_environment
     echo -e "${YELLOW}🔧 Checking dependencies...${NC}"
-    
+
     if ! command -v java &> /dev/null; then
         echo -e "${YELLOW}⚠️  Java not found! Installing...${NC}"
         if [[ "$ENV" == "TERMUX" ]]; then
@@ -97,39 +166,39 @@ setup_dependencies() {
             sudo apt install default-jdk -y
         fi
     fi
-    
-    if ! command -v apksigner &> /dev/null; then
+
+    if ! get_apksigner_path &> /dev/null; then
         echo -e "${YELLOW}⚠️  apksigner not found! Installing...${NC}"
+        local wrapper_backup=""
+        if [[ -f "$PREFIX_BIN/apksigner" ]] && is_custom_wrapper "$PREFIX_BIN/apksigner"; then
+            wrapper_backup=$(mktemp)
+            cp -p "$PREFIX_BIN/apksigner" "$wrapper_backup"
+        fi
         if [[ "$ENV" == "TERMUX" ]]; then
             pkg update && pkg upgrade -y
             pkg install apksigner -y
         else
-            apt update && apt upgrade -y
-            apt install apksigner -y
+            sudo apt update && sudo apt install apksigner -y
         fi
-        if ! command -v apksigner &> /dev/null; then
+        if [[ -n "$wrapper_backup" && -f "$PREFIX_BIN/apksigner" ]]; then
+            local target_bin="${CUSTOM_APKSIGNER_BIN:-apksignerr}"
+            mv "$PREFIX_BIN/apksigner" "$PREFIX_BIN/$target_bin"
+            mv "$wrapper_backup" "$PREFIX_BIN/apksigner"
+            chmod +x "$PREFIX_BIN/apksigner" "$PREFIX_BIN/$target_bin"
+        fi
+        rm -f "$wrapper_backup"
+        if ! get_apksigner_path &> /dev/null; then
             echo -e "${RED}❌ Gagal install apksigner!${NC}"
             exit 1
         fi
     fi
-    
+
     if ! command -v keytool &> /dev/null; then
         echo -e "${RED}❌ keytool not found! Java installation may be incomplete.${NC}"
         exit 1
     fi
-    
-    echo -e "${GREEN}✅ All dependencies ready!${NC}"
-}
 
-get_apksigner_path() {
-    if command -v apksigner &> /dev/null; then
-        echo "apksigner"
-    elif [[ -f "$PREFIX_BIN/apksigner" ]]; then
-        echo "$PREFIX_BIN/apksigner"
-    else
-        echo -e "${RED}❌ apksigner not found!${NC}"
-        exit 1
-    fi
+    echo -e "${GREEN}✅ All dependencies ready!${NC}"
 }
 
 ask_output_name() {
@@ -137,7 +206,8 @@ ask_output_name() {
     local default_suffix="$2"
     local default_name="${input_apk%.apk}_${default_suffix}.apk"
     echo -e "${YELLOW}📝 Output APK [default: $default_name]: ${NC}"
-    read custom_name
+    read -r custom_name
+    custom_name="$(clean_path "$custom_name")"
     if [ -z "$custom_name" ]; then
         out_apk="$default_name"
     else
@@ -161,7 +231,7 @@ ask_sign_versions() {
     echo "    2      → V2 only"
     echo "    3      → V3 only"
     echo ""
-    read -p "👉 Pilih version [default: 1 2 3]: " ver_input
+    read -rp "👉 Pilih version [default: 1 2 3]: " ver_input
     [ -z "$ver_input" ] && ver_input="1 2 3"
 
     v1_enabled=false
@@ -192,10 +262,10 @@ ask_sign_versions() {
 strip_signature() {
     local apk_file="$1"
     local tmp_apk="${apk_file%.apk}_tmp.apk"
-    
+
     if unzip -l "$apk_file" 2>/dev/null | grep -q "META-INF/"; then
         echo -e "${YELLOW}⚠️  APK ini sudah disign (ada META-INF)${NC}"
-        read -p "Hapus signature lama sebelum sign? [y/N]: " confirm
+        read -rp "Hapus signature lama sebelum sign? [y/N]: " confirm
         if [[ "$confirm" =~ ^[Yy]$ ]]; then
             echo -e "${YELLOW}🗑️  Menghapus META-INF dari APK...${NC}"
             cp "$apk_file" "$tmp_apk"
@@ -223,16 +293,16 @@ verify_apk() {
     local v1_used="${2:-true}"
     local idsig_file="${apk_file}.idsig"
 
-    local sdk_flag=""
+    local sdk_flag=()
     if [ "$v1_used" = "false" ]; then
-        sdk_flag="--min-sdk-version 24"
+        sdk_flag=(--min-sdk-version 24)
     fi
 
     if [ -f "$idsig_file" ]; then
         echo -e "${YELLOW}🔍 File .idsig ditemukan! Verifikasi dengan V4 signature...${NC}"
         echo ""
         run_with_spinner "🔍 Verifikasi APK (V4)..." \
-            $APKSIGNER_CMD verify $sdk_flag -v -v4-signature-file "$idsig_file" "$apk_file"
+            "$APKSIGNER_CMD" verify "${sdk_flag[@]}" -v --print-certs -v4-signature-file "$idsig_file" "$apk_file"
         local result=$?
         echo ""
         if [ $result -eq 0 ]; then
@@ -244,7 +314,7 @@ verify_apk() {
         echo -e "${YELLOW}🔍 File .idsig tidak ditemukan, verifikasi standar...${NC}"
         echo ""
         run_with_spinner "🔍 Verifikasi APK..." \
-            $APKSIGNER_CMD verify $sdk_flag --verbose --print-certs "$apk_file"
+            "$APKSIGNER_CMD" verify "${sdk_flag[@]}" --verbose --print-certs "$apk_file"
         local result=$?
         echo ""
         if [ $result -eq 0 ]; then
@@ -266,39 +336,42 @@ sign_v31_v4_combination() {
     echo "   - PLUS V4 signing untuk Android 11+"
     echo "   - Hasil: APK dengan lineage rotasi + .idsig file"
     echo ""
-    
+
     echo -e "${YELLOW}🔑 KEYSTORE LAMA (Existing/Primary)${NC}"
-    read -p "Keystore LAMA (.jks/.p12/.bks): " old_ks
+    read -rp "Keystore LAMA (.jks/.p12/.bks): " old_ks
+    old_ks="$(clean_path "$old_ks")"
     [ ! -f "$old_ks" ] && { echo -e "${RED}❌ Gak ketemu!${NC}"; return 1; }
-    read -p "Alias LAMA: " old_alias
-    read -sp "Password LAMA: " old_pwd; echo
-    
+    read -rp "Alias LAMA: " old_alias
+    read -rsp "Password LAMA: " old_pwd; echo
+
     echo ""
     echo -e "${YELLOW}🔑 KEYSTORE BARU (For Rotation)${NC}"
-    read -p "Keystore BARU (.jks/.p12/.bks): " new_ks
+    read -rp "Keystore BARU (.jks/.p12/.bks): " new_ks
+    new_ks="$(clean_path "$new_ks")"
     [ ! -f "$new_ks" ] && { echo -e "${RED}❌ Gak ketemu!${NC}"; return 1; }
-    read -p "Alias BARU: " new_alias
-    read -sp "Password BARU: " new_pwd; echo
-    
+    read -rp "Alias BARU: " new_alias
+    read -rsp "Password BARU: " new_pwd; echo
+
     echo ""
-    read -p "File APK: " apk_file
+    read -rp "File APK: " apk_file
+    apk_file="$(clean_path "$apk_file")"
     [ ! -f "$apk_file" ] && { echo -e "${RED}❌ APK gak ketemu!${NC}"; return 1; }
-    
+
     if ! strip_signature "$apk_file"; then
         echo -e "${RED}❌ Gagal strip signature, proses dibatalkan.${NC}"
         return 1
     fi
-    
+
     ask_output_name "$apk_file" "v31_v4"
-    
+
     echo ""
     echo -e "${YELLOW}🔏 Pilih signature version untuk V3.1 (minimal V2 atau V3):${NC}"
     echo "  [1] V2 + V3        ✅ Recommended untuk rotasi"
     echo "  [2] V1 + V2 + V3   (paling kompatibel)"
     echo "  [3] V2 only        (Android 7.0+)"
     echo "  [4] V3 only        (Android 9.0+)"
-    read -p "Pilih [1-4, default=1]: " v31_ver
-    
+    read -rp "Pilih [1-4, default=1]: " v31_ver
+
     case $v31_ver in
         2) v31_v1=true; v31_v2=true; v31_v3=true;;
         3) v31_v1=false; v31_v2=true; v31_v3=false;;
@@ -306,12 +379,12 @@ sign_v31_v4_combination() {
         *) v31_v1=false; v31_v2=true; v31_v3=true;;
     esac
     echo -e "${BLUE}   → V1:$v31_v1 V2:$v31_v2 V3:$v31_v3${NC}"
-    
+
     echo ""
     lineage_tmp=$(mktemp)
     run_with_spinner "⏳ Step 1/2: Membuat lineage rotasi..." \
         env APKSIGNER_OLD_PASS="$old_pwd" APKSIGNER_NEW_PASS="$new_pwd" \
-        $APKSIGNER_CMD rotate \
+        "$APKSIGNER_CMD" rotate \
         --out "$lineage_tmp" \
         --old-signer --ks "$old_ks" --ks-pass env:APKSIGNER_OLD_PASS \
         --new-signer --ks "$new_ks" --ks-pass env:APKSIGNER_NEW_PASS
@@ -320,12 +393,12 @@ sign_v31_v4_combination() {
         rm -f "$lineage_tmp"
         return 1
     fi
-    
+
     echo -e "${YELLOW}⏳ Step 2/2: Signing APK dengan V3.1 + V4...${NC}"
     cp "$apk_file" "$out_apk"
     run_with_spinner "🔏 Signing V3.1 + V4..." \
         env APKSIGNER_OLD_PASS="$old_pwd" APKSIGNER_NEW_PASS="$new_pwd" \
-        $APKSIGNER_CMD sign \
+        "$APKSIGNER_CMD" sign \
         --ks "$old_ks" \
         --ks-key-alias "$old_alias" --ks-pass env:APKSIGNER_OLD_PASS \
         --next-signer \
@@ -338,10 +411,10 @@ sign_v31_v4_combination() {
         --v3-signing-enabled $v31_v3 \
         --v4-signing-enabled true \
         "$out_apk"
-    
+
     sign_exit=$?
     rm -f "$lineage_tmp"
-    
+
     if [ $sign_exit -eq 0 ]; then
         idsig_file="${out_apk}.idsig"
         echo ""
@@ -377,7 +450,8 @@ escape_dn_value() {
 
 create_keystore_menu() {
     echo ""
-    read -p "Nama keystore (tanpa ekstensi): " ks_input
+    read -rp "Nama keystore (tanpa ekstensi): " ks_input
+    ks_input="$(clean_path "$ks_input")"
     [ -z "$ks_input" ] && { echo -e "${RED}❌ Gak boleh kosong!${NC}"; return 1; }
 
     echo ""
@@ -385,7 +459,7 @@ create_keystore_menu() {
     echo "  [1] JKS      - Java KeyStore (klasik, luas dipakai)"
     echo "  [2] PKCS12   - Standard modern, lebih aman (.p12)"
     echo "  [3] BKS      - BouncyCastle, buat Android lama"
-    read -p "Pilih [1-3, default=1]: " kt_choice
+    read -rp "Pilih [1-3, default=1]: " kt_choice
     case $kt_choice in
         2) key_type="PKCS12"; ks_name="${ks_input}.p12";;
         3) key_type="BKS";    ks_name="${ks_input}.bks";;
@@ -394,15 +468,15 @@ create_keystore_menu() {
     echo -e "${GREEN}   → Key Type: $key_type | File: $ks_name${NC}"
 
     if [ -f "$ks_name" ]; then
-        read -p "File $ks_name udah ada. Timpa? (y/N): " overwrite
+        read -rp "File $ks_name udah ada. Timpa? (y/N): " overwrite
         [[ ! "$overwrite" =~ ^[Yy]$ ]] && { echo -e "${YELLOW}🚫 Batal bikin keystore.${NC}"; return 1; }
     fi
 
-    read -p "Alias: " ks_alias
+    read -rp "Alias: " ks_alias
     [ -z "$ks_alias" ] && { echo -e "${RED}❌ Alias kosong!${NC}"; return 1; }
-    read -sp "Password (min 6): " ks_pwd; echo
+    read -rsp "Password (min 6): " ks_pwd; echo
     [ ${#ks_pwd} -lt 6 ] && { echo -e "${RED}❌ Min 6 karakter!${NC}"; return 1; }
-    read -sp "Konfirmasi password: " ks_pwd2; echo
+    read -rsp "Konfirmasi password: " ks_pwd2; echo
     [ "$ks_pwd" != "$ks_pwd2" ] && { echo -e "${RED}❌ Gak sama!${NC}"; return 1; }
 
     echo ""
@@ -410,7 +484,7 @@ create_keystore_menu() {
     echo "  [1] RSA  ✅ Paling umum dipakai (default)"
     echo "  [2] EC   🔒 Elliptic Curve, lebih kecil & cepat, pake ECDSA"
     echo "  [3] DSA  ⚠️  Digital Signature Algorithm, legacy"
-    read -p "Pilih [1-3, default=1]: " algo_choice
+    read -rp "Pilih [1-3, default=1]: " algo_choice
 
     keyalg=""
     sigalg=""
@@ -422,7 +496,7 @@ create_keystore_menu() {
             echo "  [2] secp384r1 (NIST P-384)  🔒 Lebih kuat, ukuran key lebih gede"
             echo "  [3] secp521r1 (NIST P-521)  🔒🔒 Paling kuat, agak lambat"
             echo "  [4] prime256v1 (alias secp256r1)"
-            read -p "Pilih [1-4, default=1]: " curve_choice
+            read -rp "Pilih [1-4, default=1]: " curve_choice
             case $curve_choice in
                 2) curve="secp384r1";;
                 3) curve="secp521r1";;
@@ -430,13 +504,13 @@ create_keystore_menu() {
                 *) curve="secp256r1";;
             esac
             keyalg="-keyalg EC -groupname $curve"
-            
+
             echo ""
             echo -e "${YELLOW}🔐 Pilih Signature Algorithm (untuk EC):${NC}"
             echo "  [1] SHA256withECDSA  ✅ Recommended (default)"
             echo "  [2] SHA384withECDSA  🔒 Lebih kuat"
             echo "  [3] SHA512withECDSA  🔒🔒 Paling kuat"
-            read -p "Pilih [1-3, default=1]: " ec_sig_choice
+            read -rp "Pilih [1-3, default=1]: " ec_sig_choice
             case $ec_sig_choice in
                 2) sigalg="SHA384withECDSA";;
                 3) sigalg="SHA512withECDSA";;
@@ -446,16 +520,16 @@ create_keystore_menu() {
         3)
             alg="DSA"
             echo -e "${YELLOW}🔢 Ukuran DSA (1024/2048) [default 2048]:${NC}"
-            read keysize
+            read -r keysize
             [ -z "$keysize" ] && keysize=2048
             [[ ! "$keysize" =~ ^(1024|2048)$ ]] && { echo -e "${RED}❌ Ukuran gak valid! Pakai 2048.${NC}"; keysize=2048; }
             keyalg="-keyalg DSA -keysize $keysize"
-            
+
             echo ""
             echo -e "${YELLOW}🔐 Pilih Signature Algorithm (untuk DSA):${NC}"
             echo "  [1] SHA256withDSA  ✅ Recommended (default)"
             echo "  [2] SHA224withDSA"
-            read -p "Pilih [1-2, default=1]: " dsa_sig_choice
+            read -rp "Pilih [1-2, default=1]: " dsa_sig_choice
             if [ "$dsa_sig_choice" = "2" ]; then
                 sigalg="SHA224withDSA"
             else
@@ -465,11 +539,11 @@ create_keystore_menu() {
         *)
             alg="RSA"
             echo -e "${YELLOW}🔢 Ukuran RSA (1024/2048/4096/8192) [default 2048]:${NC}"
-            read keysize
+            read -r keysize
             [ -z "$keysize" ] && keysize=2048
             [[ ! "$keysize" =~ ^(1024|2048|4096|8192)$ ]] && { echo -e "${RED}❌ Ukuran gak valid! Pakai 2048.${NC}"; keysize=2048; }
             keyalg="-keyalg RSA -keysize $keysize"
-            
+
             echo ""
             echo -e "${YELLOW}🔐 Pilih Signature Algorithm (untuk RSA):${NC}"
             echo "  [1] SHA256withRSA  ✅ Recommended (default)"
@@ -478,7 +552,7 @@ create_keystore_menu() {
             echo "  [4] SHA224withRSA  ⚠️  Jarang dipakai"
             echo "  [5] SHA1withRSA    ⚠️  Lama, hindari kalau bisa"
             echo "  [6] MD5withRSA     ❌ Gak aman, legacy only"
-            read -p "Pilih [1-6, default=1]: " rsa_sig_choice
+            read -rp "Pilih [1-6, default=1]: " rsa_sig_choice
             case $rsa_sig_choice in
                 2) sigalg="SHA512withRSA";;
                 3) sigalg="SHA384withRSA";;
@@ -503,15 +577,15 @@ create_keystore_menu() {
     echo ""
 
     while true; do
-        read -p "CN - Common Name (wajib): " cn
+        read -rp "CN - Common Name (wajib): " cn || return 1
         [ -n "$cn" ] && break
         echo -e "${RED}❌ CN gak boleh kosong!${NC}"
     done
-    read -p "OU - Org Unit      (kosong = Unknown): " ou
-    read -p "O  - Organization  (kosong = Unknown): " o
-    read -p "L  - Kota          (kosong = Unknown): " l
-    read -p "ST - Provinsi      (kosong = Unknown): " st
-    read -p "C  - Kode Negara   (kosong = ID): " c
+    read -rp "OU - Org Unit      (kosong = Unknown): " ou
+    read -rp "O  - Organization  (kosong = Unknown): " o
+    read -rp "L  - Kota          (kosong = Unknown): " l
+    read -rp "ST - Provinsi      (kosong = Unknown): " st
+    read -rp "C  - Kode Negara   (kosong = ID): " c
     ou="${ou:-Unknown}"
     o="${o:-Unknown}"
     l="${l:-Unknown}"
@@ -550,12 +624,15 @@ create_keystore_menu() {
 }
 
 setup_dependencies
-APKSIGNER_CMD=$(get_apksigner_path)
+if ! APKSIGNER_CMD=$(get_apksigner_path); then
+    echo -e "${RED}❌ apksigner not found!${NC}"
+    exit 1
+fi
 
 while true; do
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "  APK SIGNER v2.4 (Beta) - [$ENV MODE]"
+    echo "  APK SIGNER v2.4.1 - [$ENV MODE]"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "  [1] Buat keystore (custom algorithm + key size)"
     echo "  [2] Sign APK (V1/V2/V3 - pilih kombinasi)"
@@ -565,7 +642,7 @@ while true; do
     echo "  [6] KOMBINASI V3.1 + V4 (ROTASI + V4)"
     echo "  [0] Keluar"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    read -p "👉 Pilih: " mode
+    read -rp "👉 Pilih: " mode || exit 0
 
     case $mode in
         1)
@@ -573,15 +650,17 @@ while true; do
             ;;
         2)
             echo ""
-            read -p "File APK: " apk_file
+            read -rp "File APK: " apk_file
+            apk_file="$(clean_path "$apk_file")"
             [ ! -f "$apk_file" ] && { echo -e "${RED}❌ APK gak ketemu!${NC}"; continue; }
-            
+
             if ! strip_signature "$apk_file"; then
                 echo -e "${RED}❌ Gagal strip signature, proses dibatalkan.${NC}"
                 continue
             fi
-            
-            read -p "Keystore (.jks/.p12/.bks): " ks_file
+
+            read -rp "Keystore (.jks/.p12/.bks): " ks_file
+            ks_file="$(clean_path "$ks_file")"
             [ ! -f "$ks_file" ] && { echo -e "${RED}❌ Keystore gak ketemu!${NC}"; continue; }
 
             case "${ks_file##*.}" in
@@ -591,8 +670,8 @@ while true; do
             esac
             echo -e "${BLUE}   → Terdeteksi: $ks_type${NC}"
 
-            read -p "Alias: " sign_alias
-            read -sp "Password: " sign_pwd; echo
+            read -rp "Alias: " sign_alias
+            read -rsp "Password: " sign_pwd; echo
 
             ask_sign_versions || continue
             ask_output_name "$apk_file" "signed"
@@ -600,7 +679,7 @@ while true; do
             cp "$apk_file" "$out_apk"
             run_with_spinner "🔏 Signing APK..." \
                 env APKSIGNER_KS_PASS="$sign_pwd" \
-                $APKSIGNER_CMD sign \
+                "$APKSIGNER_CMD" sign \
                     --ks "$ks_file" \
                     --ks-key-alias "$sign_alias" \
                     --ks-pass env:APKSIGNER_KS_PASS \
@@ -627,31 +706,34 @@ while true; do
             echo ""
             echo -e "${YELLOW}🔑 Mode rotasi V3.1 (butuh 2 keystore)${NC}"
             echo ""
-            read -p "Keystore LAMA: " old_ks
+            read -rp "Keystore LAMA: " old_ks
+            old_ks="$(clean_path "$old_ks")"
             [ ! -f "$old_ks" ] && { echo -e "${RED}❌ Gak ketemu!${NC}"; continue; }
-            read -p "Alias LAMA: " old_alias
-            read -sp "Password LAMA: " old_pwd; echo
+            read -rp "Alias LAMA: " old_alias
+            read -rsp "Password LAMA: " old_pwd; echo
             echo ""
-            read -p "Keystore BARU: " new_ks
+            read -rp "Keystore BARU: " new_ks
+            new_ks="$(clean_path "$new_ks")"
             [ ! -f "$new_ks" ] && { echo -e "${RED}❌ Gak ketemu!${NC}"; continue; }
-            read -p "Alias BARU: " new_alias
-            read -sp "Password BARU: " new_pwd; echo
+            read -rp "Alias BARU: " new_alias
+            read -rsp "Password BARU: " new_pwd; echo
             echo ""
-            read -p "File APK: " apk_file
+            read -rp "File APK: " apk_file
+            apk_file="$(clean_path "$apk_file")"
             [ ! -f "$apk_file" ] && { echo -e "${RED}❌ APK gak ketemu!${NC}"; continue; }
-            
+
             if ! strip_signature "$apk_file"; then
                 echo -e "${RED}❌ Gagal strip signature, proses dibatalkan.${NC}"
                 continue
             fi
-            
+
             ask_sign_versions || continue
             ask_output_name "$apk_file" "v31"
 
             lineage_tmp=$(mktemp)
             run_with_spinner "⏳ Buat lineage rotasi..." \
                 env APKSIGNER_OLD_PASS="$old_pwd" APKSIGNER_NEW_PASS="$new_pwd" \
-                $APKSIGNER_CMD rotate \
+                "$APKSIGNER_CMD" rotate \
                 --out "$lineage_tmp" \
                 --old-signer --ks "$old_ks" --ks-pass env:APKSIGNER_OLD_PASS \
                 --new-signer --ks "$new_ks" --ks-pass env:APKSIGNER_NEW_PASS
@@ -664,7 +746,7 @@ while true; do
             cp "$apk_file" "$out_apk"
             run_with_spinner "🔏 Signing V3.1..." \
                 env APKSIGNER_OLD_PASS="$old_pwd" APKSIGNER_NEW_PASS="$new_pwd" \
-                $APKSIGNER_CMD sign \
+                "$APKSIGNER_CMD" sign \
                     --ks "$old_ks" \
                     --ks-key-alias "$old_alias" --ks-pass env:APKSIGNER_OLD_PASS \
                     --next-signer \
@@ -693,9 +775,10 @@ while true; do
 
         4)
             echo ""
-            read -p "File APK: " apk_file
+            read -rp "File APK: " apk_file
+            apk_file="$(clean_path "$apk_file")"
             [ ! -f "$apk_file" ] && { echo -e "${RED}❌ APK gak ketemu!${NC}"; continue; }
-            if unzip -l "$apk_file" 2>/dev/null | grep -q "META-INF/MANIFEST.MF"; then
+            if unzip -l "$apk_file" 2>/dev/null | grep -Eiq 'META-INF/.*\.(SF|RSA|DSA|EC)$'; then
                 verify_apk "$apk_file" "true"
             else
                 verify_apk "$apk_file" "false"
@@ -708,15 +791,17 @@ while true; do
             echo -e "${BLUE}   V4 butuh V2 atau V3 juga aktif.${NC}"
             echo ""
 
-            read -p "File APK: " apk_file
+            read -rp "File APK: " apk_file
+            apk_file="$(clean_path "$apk_file")"
             [ ! -f "$apk_file" ] && { echo -e "${RED}❌ APK gak ketemu!${NC}"; continue; }
-            
+
             if ! strip_signature "$apk_file"; then
                 echo -e "${RED}❌ Gagal strip signature, proses dibatalkan.${NC}"
                 continue
             fi
 
-            read -p "Keystore (.jks/.p12/.bks): " ks_file
+            read -rp "Keystore (.jks/.p12/.bks): " ks_file
+            ks_file="$(clean_path "$ks_file")"
             [ ! -f "$ks_file" ] && { echo -e "${RED}❌ Keystore gak ketemu!${NC}"; continue; }
 
             case "${ks_file##*.}" in
@@ -726,8 +811,8 @@ while true; do
             esac
             echo -e "${BLUE}   → Terdeteksi: $ks_type${NC}"
 
-            read -p "Alias: " sign_alias
-            read -sp "Password: " sign_pwd; echo
+            read -rp "Alias: " sign_alias
+            read -rsp "Password: " sign_pwd; echo
 
             echo ""
             echo -e "${YELLOW}🔏 V4 butuh V2 atau V3. Pilih kombinasi:${NC}"
@@ -735,7 +820,7 @@ while true; do
             echo "  [2] V2 + V4        (Android 7.0+)"
             echo "  [3] V3 + V4        (Android 9.0+)"
             echo "  [4] V1 + V2 + V3 + V4  (paling kompatibel)"
-            read -p "Pilih [1-4, default=1]: " v4_combo
+            read -rp "Pilih [1-4, default=1]: " v4_combo
 
             case $v4_combo in
                 2) v1e=false; v2e=true;  v3e=false; combo_label="V2+V4";;
@@ -750,7 +835,7 @@ while true; do
             cp "$apk_file" "$out_apk"
             run_with_spinner "🔏 Signing V4..." \
                 env APKSIGNER_KS_PASS="$sign_pwd" \
-                $APKSIGNER_CMD sign \
+                "$APKSIGNER_CMD" sign \
                     --ks "$ks_file" \
                     --ks-key-alias "$sign_alias" \
                     --ks-pass env:APKSIGNER_KS_PASS \
