@@ -35,7 +35,10 @@ UPLOAD_DIR = os.path.join(RUNTIME, "uploads")
 SIGNED_DIR = os.path.join(RUNTIME, "signed")
 KS_DIR = os.path.join(RUNTIME, "keystore")
 for d in (UPLOAD_DIR, SIGNED_DIR, KS_DIR):
-    os.makedirs(d, exist_ok=True)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass  # never crash the serverless bootstrap on FS quirks
 
 ALLOWED = {".apk", ".aab"}
 MAX_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
