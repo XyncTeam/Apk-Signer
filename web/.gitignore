@@ -1,7 +1,0 @@
-__pycache__/
-uploads/
-signed/
-keystore/
-static/
-*.pyc
-.venv/
