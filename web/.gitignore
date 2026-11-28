@@ -1,8 +1,7 @@
 __pycache__/
-*.pyc
 uploads/
 signed/
 keystore/
-*.p12
-*.jks
-.env
+static/
+*.pyc
+.venv/

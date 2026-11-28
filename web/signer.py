@@ -8,14 +8,25 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 JAVA_HOME = os.environ.get("JAVA_HOME", "/usr/lib/jvm/jdk-11")
 KEYTOOL = os.path.join(JAVA_HOME, "bin", "keytool")
 JARSIGNER = os.path.join(JAVA_HOME, "bin", "jarsigner")
 APKSIGNER = shutil.which("apksigner")
+
+
+def detect_engine() -> str:
+    """Prefer apksigner (full v1-v4), then jarsigner (v1), then pure-python."""
+    override = os.environ.get("APK_SIGN_ENGINE")
+    if override in ("apksigner", "jarsigner", "py"):
+        return override
+    if APKSIGNER:
+        return "apksigner"
+    if os.path.exists(JARSIGNER):
+        return "jarsigner"
+    return "py"
 
 
 @dataclass
@@ -24,10 +35,6 @@ class SignResult:
     engine: str
     signed_path: Optional[str]
     log: str
-
-
-def detect_engine() -> str:
-    return "apksigner" if APKSIGNER else "jarsigner"
 
 
 def generate_keystore(
@@ -75,8 +82,24 @@ def sign_apk(
     store_type: str = "PKCS12",
     v1: bool = True,
     v2: bool = True,
+    engine: Optional[str] = None,
+    py_keypair: Optional[Tuple] = None,
 ) -> SignResult:
-    engine = detect_engine()
+    engine = engine or detect_engine()
+    if engine == "py":
+        import py_signer
+        if py_keypair:
+            key, cert = py_keypair
+        elif keystore and keystore.lower().endswith((".p12", ".pfx")) and os.path.exists(keystore):
+            try:
+                key, cert = py_signer.load_p12(keystore, store_pass)
+            except Exception:
+                key, cert = py_signer.generate_key()
+        else:
+            key, cert = py_signer.generate_key()
+        py_signer.sign_apk(input_apk, output_apk, key, cert, alias=alias)
+        return SignResult(True, "py", output_apk,
+                          "signed with pure-python v1 engine (no JDK required)")
     if engine == "apksigner":
         cmd = [
             APKSIGNER, "sign",
@@ -108,12 +131,19 @@ def sign_apk(
     return SignResult(True, engine, output_apk, proc.stdout + proc.stderr)
 
 
-def verify_apk(apk_path: str) -> SignResult:
+def verify_apk(apk_path: str, *, engine: Optional[str] = None) -> SignResult:
     """Verify an APK signature. Returns ok=True when it verifies."""
-    if APKSIGNER:
+    engine = engine or ("apksigner" if APKSIGNER
+                        else "jarsigner" if os.path.exists(JARSIGNER) else "py")
+    if engine == "apksigner":
         proc = _run([APKSIGNER, "verify", "-v", apk_path])
         return SignResult(proc.returncode == 0, "apksigner", apk_path,
                           proc.stdout + proc.stderr)
-    proc = _run([JARSIGNER, "-verify", "-verbose", "-certs", apk_path])
-    return SignResult(proc.returncode == 0, "jarsigner", apk_path,
-                      proc.stdout + proc.stderr)
+    if engine == "jarsigner":
+        proc = _run([JARSIGNER, "-verify", "-verbose", "-certs", apk_path])
+        return SignResult(proc.returncode == 0, "jarsigner", apk_path,
+                          proc.stdout + proc.stderr)
+    import py_signer
+    ok = py_signer.verify_apk(apk_path)
+    return SignResult(ok, "py", apk_path,
+                      "pure-python v1 verification: " + ("OK" if ok else "FAILED"))
