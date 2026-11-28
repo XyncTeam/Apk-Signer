@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>APK Signer</title>
+<style>
+  :root { --bg:#0f1117; --card:#1a1d27; --acc:#6c8cff; --acc2:#3ad29f; --txt:#e6e8ef; --mut:#9aa0b4; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); display:flex; min-height:100vh; align-items:center; justify-content:center; padding:24px; }
+  .card { background:var(--card); border:1px solid #262a38; border-radius:16px; padding:28px; width:100%; max-width:480px; box-shadow:0 20px 60px rgba(0,0,0,.4); }
+  h1 { margin:0 0 4px; font-size:22px; }
+  .sub { color:var(--mut); font-size:13px; margin-bottom:18px; }
+  .badge { display:inline-block; background:#222637; color:var(--acc2); font-size:12px; padding:3px 10px; border-radius:999px; margin-bottom:18px; }
+  label { display:block; font-size:13px; color:var(--mut); margin:14px 0 6px; }
+  input[type=file], input[type=text], input[type=password { width:100%; }
+  input[type=file] { color:var(--mut); font-size:13px; }
+  input[type=text], input[type=password] { background:#0f121b; border:1px solid #2c3040; color:var(--txt); border-radius:8px; padding:10px 12px; font-size:14px; }
+  .row { display:flex; gap:12px; }
+  .row > div { flex:1; }
+  .opt { border-top:1px dashed #2c3040; margin-top:18px; padding-top:6px; }
+  .opt summary { cursor:pointer; color:var(--acc); font-size:13px; }
+  button { margin-top:22px; width:100%; background:linear-gradient(135deg,var(--acc),#8a6cff); color:#fff; border:0; border-radius:10px; padding:13px; font-size:15px; font-weight:600; cursor:pointer; }
+  button:hover { filter:brightness(1.08); }
+  .err { background:#2a1416; color:var(--err); border:1px solid #5a2226; padding:10px 12px; border-radius:8px; font-size:13px; white-space:pre-wrap; margin-top:14px; }
+  .foot { text-align:center; color:var(--mut); font-size:11px; margin-top:16px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>🔏 APK Signer</h1>
+    <div class="sub">Upload an Android APK and get it signed. No data leaves the server.</div>
+    <span class="badge">signing engine: {{ engine }}</span>
+
+    {% if error %}<div class="err">{{ error }}</div>{% endif %}
+
+    <form method="post" action="{{ url_for('sign') }}" enctype="multipart/form-data">
+      <label for="apk">APK / AAB file *</label>
+      <input type="file" id="apk" name="apk" accept=".apk,.aab" required />
+
+      <details class="opt">
+        <summary>Use my own keystore (optional)</summary>
+        <label for="keystore">Keystore file (.jks / .p12)</label>
+        <input type="file" id="keystore" name="keystore" accept=".jks,.p12,.keystore" />
+        <label for="alias">Key alias</label>
+        <input type="text" id="alias" name="alias" placeholder="release" />
+        <div class="row">
+          <div>
+            <label for="store_pass">Keystore password</label>
+            <input type="password" id="store_pass" name="store_pass" placeholder="android" />
+          </div>
+          <div>
+            <label for="key_pass">Key password</label>
+            <input type="password" id="key_pass" name="key_pass" placeholder="same as above" />
+          </div>
+        </div>
+      </details>
+
+      <button type="submit">Sign APK →</button>
+    </form>
+    <div class="foot">Max upload size: {{ max_mb }} MB · self-signed keystore generated if none provided</div>
+  </div>
+</body>
+</html>
