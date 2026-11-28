@@ -13,6 +13,7 @@
     --acc:#1c1917; --acc-hover:#292524; --ok:#15803d; --err:#b91c1c;
   }
   * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
   html, body { margin:0; }
   body {
     font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
@@ -174,9 +175,10 @@
         <div class="drop" id="drop">
           <i class="fa-regular fa-file-zipper drop-ic" id="dropic"></i>
           <strong>Drop your APK here</strong> <span class="browse">or browse</span>
-          <small>APK / AAB &middot; up to {{ max_mb }} MB</small>
+          <small>APK / AAB &middot; up to {{ max_mb }} MB &middot; big files are auto-split into 4&nbsp;MB chunks</small>
         </div>
         <input type="file" id="apk" name="apk" accept=".apk,.aab" required hidden />
+        <input type="hidden" name="uploaded" id="uploaded" />
         <div class="chip" id="chip" hidden>
           <i class="fa-solid fa-check"></i>
           <span id="chipname"></span><small id="chipsize"></small>
@@ -290,11 +292,89 @@
       drop.style.animation = 'shake .45s ease';
       return;
     }
+    var file = input.files[0];
+    var DIRECT_LIMIT = 3.5 * 1024 * 1024;   // small files: plain multipart POST
+    if (file.size <= DIRECT_LIMIT) {         // native submit, server handles it
+      beginSign();
+      return;
+    }
+    /* large files: chunked upload so every request stays under Vercel's
+       4.5 MB body cap, then submit with the stored file reference */
+    e.preventDefault();
+    uploadChunks(file).then(function (stored) {
+      document.getElementById('uploaded').value = stored;
+      input.disabled = true;   /* exclude the big file from the form body */
+      form.submit();
+    }).catch(function (msg) {
+      resetBtn();
+      chip.hidden = false;
+      chipName.textContent = file.name;
+      chipSize.textContent = msg && msg.message ? msg.message : 'upload failed — please retry';
+      chip.querySelector('.fa-check').className = 'fa-solid fa-triangle-exclamation';
+    });
+  });
+
+  function beginSign() {
     btn.disabled = true;
     btn.querySelector('i').className = 'fa-solid fa-circle-notch fa-spin';
     btn.querySelector('span').textContent = 'Signing\u2026';
     prog.classList.add('busy');
-  });
+  }
+  function resetBtn() {
+    btn.disabled = false;
+    btn.querySelector('i').className = 'fa-solid fa-signature';
+    btn.querySelector('span').textContent = 'Sign APK';
+    prog.classList.remove('busy');
+  }
+  function setBar(pct) { prog.classList.add('busy'); prog.querySelector('.bar').style.cssText = 'width:' + pct + '%;animation:none;'; }
+
+  function uploadChunks(file, attempt) {
+    attempt = attempt || 0;
+    return fetch('/upload/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name, size: file.size })
+    }).then(function (r) { return r.json(); }).then(function (init) {
+      if (init.error) throw new Error(init.error);
+      var n = Math.ceil(file.size / init.chunk_size), done = 0, i = 0;
+      btn.disabled = true;
+      prog.classList.add('busy');
+      function next() {
+        if (i >= n) {
+          btn.querySelector('i').className = 'fa-solid fa-circle-notch fa-spin';
+          return fetch('/upload/finish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: init.id, name: file.name, total: n })
+          }).then(function (r) { return r.json(); }).then(function (fin) {
+            if (fin.error) throw new Error(fin.error);
+            setBar(96);
+            btn.querySelector('span').textContent = 'Signing\u2026';
+            return fin.stored;
+          });
+        }
+        var part = file.slice(i * init.chunk_size, (i + 1) * init.chunk_size);
+        return fetch('/upload/chunk?id=' + init.id + '&index=' + i, { method: 'POST', body: part })
+          .then(function (r) { return r.json(); })
+          .then(function (res) {
+            if (res.error) throw new Error(res.error);
+            i++;
+            done += part.size;
+            var pct = Math.round(done / file.size * 90);
+            setBar(pct);
+            btn.querySelector('i').className = 'fa-solid fa-cloud-arrow-up';
+            btn.querySelector('span').textContent = 'Uploading ' + Math.round(done / file.size * 100) + '%';
+            return next();
+          });
+      }
+      return next();
+    }).catch(function (err) {
+      /* the serverless instance can rotate between chunks; retry with a
+         fresh upload id a couple of times before giving up */
+      if (attempt < 2) return uploadChunks(file, attempt + 1);
+      throw err;
+    });
+  }
 })();
 </script>
 </body>
